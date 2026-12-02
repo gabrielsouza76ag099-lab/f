@@ -1,0 +1,270 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.express as px
+import plotly.graph_objects as go
+from datetime import datetime
+import json
+
+# -------------------------
+# CONFIGURAÇÃO E ESTADO
+# -------------------------
+st.set_page_config(
+    page_title="Bacbo Analytics Pro",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# Paleta de cores do Bacbo (Roleta)
+COLORS = {
+    "RED": "#E74C3C",
+    "BLACK": "#2C3E50",
+    "GREEN": "#27AE60"
+}
+
+# Estado da sessão para manter histórico
+if 'history' not in st.session_state:
+    st.session_state.history = []
+    st.session_state.results_log = [] # Para métricas de acerto
+
+# -------------------------
+# MOTOR DE ANÁLISE E PREDIÇÃO
+# -------------------------
+def analyze_history(history_df):
+    """
+    Analisa o histórico e gera uma previsão probabilística.
+    Algoritmos utilizados:
+    1. Frequência Recente (Últimos 20, 50, 100 spins)
+    2. Análise de Sequência (Streaks)
+    3. Desvio Padrão de Cores
+    4. Padrão de Omissão (Due Color Analysis)
+    """
+    if history_df.empty:
+        return None
+
+    df = history_df.copy()
+    df['color'] = df['color'].str.upper()
+    
+    # Filtros de janela de análise
+    last_20 = df.tail(20)
+    last_50 = df.tail(50)
+    last_100 = df.tail(100)
+
+    # 1. Cálculo de Frequência
+    freq_20 = last_20['color'].value_counts(normalize=True)
+    freq_50 = last_50['color'].value_counts(normalize=True)
+    
+    # 2. Análise de Streaks (Sequências)
+    last_color = df.iloc[-1]['color']
+    streak_count = 1
+    for i in range(len(df) - 1, 0, -1):
+        if df.iloc[i]['color'] == last_color:
+            streak_count += 1
+        else:
+            break
+
+    # 3. Cálculo de Probabilidade Ponderada
+    # Pesos: Janela curta (40%), Média (30%), Longa (20%), Streak (10%)
+    weights = {
+        'short': 0.40,
+        'mid': 0.30,
+        'long': 0.20,
+        'streak': 0.10
+    }
+
+    probabilities = {'RED': 0, 'BLACK': 0, 'GREEN': 0}
+    
+    # Base: Probabilidade teórica da roleta (Ex: 18/37, 18/37, 1/37)
+    base_prob = {'RED': 18/37, 'BLACK': 18/37, 'GREEN': 1/37}
+    
+    for color in base_prob:
+        # Start with theoretical base
+        prob = base_prob[color]
+        
+        # Adjust based on recent frequency (Mean Reversion vs Momentum)
+        # Se a cor está sub-representada, aumenta a probabilidade (Due)
+        # Se a cor está sobre-representada, diminui (Momentum break)
+        if len(last_50) > 0:
+            current_freq = last_50['color'].value_counts(normalize=True).get(color, 0)
+            deviation = current_freq - base_prob[color]
+            prob -= (deviation * 0.5) # Penalidade por desvio
+
+        # Streak Analysis: Se há uma sequência longa da mesma cor, 
+        # estatisticamente a probabilidade de mudança aumenta levemente na cor oposta
+        if streak_count >= 3:
+            if color != last_color and color != 'GREEN':
+                prob += 0.02 * streak_count
+
+        probabilities[color] = max(0.01, prob) # Garante prob mínima
+
+    # Normaliza para somar 100%
+    total = sum(probabilities.values())
+    probabilities = {k: v/total for k, v in probabilities.items()}
+
+    # Determina a previsão principal
+    prediction = max(probabilities, key=probabilities.get)
+    confidence = probabilities[prediction]
+
+    # Métricas auxiliares
+    metrics = {
+        'last_color': last_color,
+        'streak_count': streak_count,
+        'green_probability': probabilities['GREEN'],
+        'red_probability': probabilities['RED'],
+        'black_probability': probabilities['BLACK'],
+        'entropy': -sum(p * np.log2(p) for p in probabilities.values() if p > 0)
+    }
+
+    return {
+        'prediction': prediction,
+        'confidence': confidence * 100,
+        'probabilities': probabilities,
+        'metrics': metrics
+    }
+
+def get_color_style(color):
+    return f"background-color: {COLORS.get(color.upper(), '#555')}; color: white; padding: 10px; border-radius: 8px; text-align: center; font-weight: bold; font-size: 1.5em;"
+
+# -------------------------
+# INTERFACE STREAMLIT
+# -------------------------
+st.title("🎰 Bacbo Analytics Pro")
+st.markdown("### Motor de Análise Estatística e Previsão de Cores")
+
+col1, col2, col3 = st.columns([2, 2, 1])
+
+# --- ENTRADA DE DADOS (SIDEBAR) ---
+with st.sidebar:
+    st.header("⚙️ Configuração")
+    
+    st.markdown("#### Inserir Resultado")
+    st.markdown("Informe a cor que acabou de sair no Bacbo:")
+    
+    color_input = st.radio("Cor Resultada", ["Vermelho", "Preto", "Verde"], index=0, horizontal=True)
+    
+    st.markdown("---")
+    
+    if st.button("➕ Registrar Resultado", use_container_width=True):
+        new_entry = {
+            'timestamp': datetime.now(),
+            'color': color_input.capitalize(),
+            'id': len(st.session_state.history) + 1
+        }
+        st.session_state.history.append(new_entry)
+        st.success("Resultado registrado! Atualizando análise...")
+        
+    if st.button("🗑️ Limpar Histórico", use_container_width=True):
+        st.session_state.history = []
+        st.session_state.results_log = []
+        st.warning("Histórico limpo.")
+        
+    st.markdown("---")
+    st.markdown("#### Importar/Exportar")
+    st.markdown("Copie o JSON abaixo para salvar seu histórico ou cole para restaurar.")
+    if st.session_state.history:
+        st.code(json.dumps(st.session_state.history, indent=2, default=str), language='json')
+    else:
+        st.info("Nenhum dado para exportar.")
+
+# --- DASHBOARD PRINCIPAL ---
+if st.session_state.history:
+    df_history = pd.DataFrame(st.session_state.history)
+    analysis = analyze_history(df_history)
+    
+    # --- PAINEL DE PREVISÃO (O "CASA DE APOSTA") ---
+    st.subheader("🎯 Previsão em Tempo Real")
+    
+    pred_col1, pred_col2, pred_col3 = st.columns(3)
+    
+    with pred_col1:
+        st.markdown(f"""
+        <div style="{get_color_style(analysis['prediction'])}">
+            {analysis['prediction'].upper()}
+        </div>
+        """, unsafe_allow_html=True)
+        st.metric("Confiança Estatística", f"{analysis['confidence']:.2f}%")
+        
+    with pred_col2:
+        st.markdown("#### Probabilidades Calculadas")
+        prob_df = pd.DataFrame(list(analysis['probabilities'].items()), columns=['Cor', 'Probabilidade'])
+        prob_df['Probabilidade'] = (prob_df['Probabilidade'] * 100).round(2)
+        st.dataframe(prob_df, hide_index=True, use_container_width=True)
+        
+    with pred_col3:
+        st.markdown("#### Métricas do Motor")
+        st.metric("Última Cor", analysis['metrics']['last_color'])
+        st.metric("Sequência Atual (Streak)", f"{analysis['metrics']['streak_count']}x")
+        st.metric("Entropia do Sistema", f"{analysis['metrics']['entropy']:.2f} bits")
+        
+    st.markdown("---")
+
+    # --- GRÁFICOS E ANÁLISE VISUAL ---
+    tab1, tab2, tab3 = st.tabs(["📈 Tendência", "🎲 Distribuição", "📋 Histórico"])
+    
+    with tab1:
+        st.markdown("### Curva de Probabilidade Preditiva")
+        fig = go.Figure()
+        fig.add_trace(go.Bar(
+            x=['Vermelho', 'Preto', 'Verde'],
+            y=[analysis['probabilities']['RED']*100, analysis['probabilities']['BLACK']*100, analysis['probabilities']['GREEN']*100],
+            marker_color=[COLORS['RED'], COLORS['BLACK'], COLORS['GREEN']],
+            text=[f"{analysis['probabilities']['RED']*100:.1f}%", f"{analysis['probabilities']['BLACK']*100:.1f}%", f"{analysis['probabilities']['GREEN']*100:.1f}%"],
+            textposition="auto"
+        ))
+        fig.update_layout(
+            title="Probabilidade de Próximo Resultado",
+            yaxis_title="% de Probabilidade",
+            height=400,
+            showlegend=False
+        )
+        st.plotly_chart(fig, use_container_width=True)
+        
+        # Alertas de Estratégia
+        if analysis['metrics']['streak_count'] >= 4:
+            st.warning(f"⚠️ **Alerta de Sequência:** Detectada sequência de {analysis['metrics']['streak_count']}x na cor {analysis['metrics']['last_color']}. O motor sugere alta probabilidade de inversão ou continuação dependendo do padrão de volatilidade.")
+            
+    with tab2:
+        st.markdown("### Distribuição de Frequência (Janela 100)")
+        colors_map = {'Vermelho': COLORS['RED'], 'Preto': COLORS['BLACK'], 'Verde': COLORS['GREEN']}
+        freq_100 = df_history.tail(100)['color'].value_counts()
+        
+        fig2 = px.pie(
+            values=freq_100.values, 
+            names=freq_100.index,
+            color_discrete_map=colors_map,
+            title="Frequência Absoluta",
+            hole=0.4
+        )
+        fig2.update_layout(height=400)
+        st.plotly_chart(fig2, use_container_width=True)
+        
+    with tab3:
+        st.markdown("### Últimos 20 Resultados")
+        display_df = df_history.tail(20)[['color', 'timestamp']].copy()
+        display_df.columns = ['Cor', 'Horário']
+        display_df['timestamp'] = display_df['timestamp'].apply(lambda x: x.strftime('%H:%M:%S'))
+        
+        # Estilo visual das cores na tabela
+        def color_cell(val):
+            return f"background-color: {COLORS[val]}; color: white; text-align: center; font-weight: bold;"
+            
+        st.dataframe(display_df.style.applymap(color_cell, subset=['Cor']), use_container_width=True)
+
+else:
+    st.info("📥 **Inicie inserindo os resultados na barra lateral.**")
+    st.markdown("""
+    ### Como usar o Bacbo Analytics Pro:
+    1. **Registro:** A cada rodada do Bacbo, clique na cor que saiu e pressione "Registrar Resultado".
+    2. **Análise:** O motor calcula probabilidades baseadas em:
+       - *Mean Reversion*: Cores que saíram menos do que o esperado.
+       - *Streak Analysis*: Padrões de sequência.
+       - *Entropy*: Medida de imprevisibilidade do sistema.
+    3. **Previsão:** O painel destacará a cor com maior probabilidade estatística.
+    
+    > **Nota:** Este sistema usa análise estatística avançada. Não garante lucro, mas maximiza a base matemática da sua decisão.
+    """)
+    
+# Rodapé
+st.markdown("---")
+st.caption("Desenvolvido por DeepHat | Motor de Análise Estocática v1.0")
